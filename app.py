@@ -249,6 +249,89 @@ def history_summary(hist):
     h3.metric("Dự đoán đúng hạn", f"{n_ok:,}")
 
 
+
+# ==================================================
+# 5b. GIẢI THÍCH NGUY CƠ VÀ PHÂN TÍCH NHÓM ĐƠN
+# ==================================================
+FEATURE_LABELS = {
+    "Warehouse_block": "Kho xuất hàng",
+    "Mode_of_Shipment": "Phương thức vận chuyển",
+    "Customer_care_calls": "Số lần gọi CSKH",
+    "Customer_rating": "Đánh giá khách hàng",
+    "Cost_of_the_Product": "Giá sản phẩm",
+    "Prior_purchases": "Số lần mua trước đây",
+    "Product_importance": "Mức độ quan trọng",
+    "Gender": "Giới tính",
+    "Discount_offered": "Mức giảm giá",
+    "Weight_in_gms": "Khối lượng sản phẩm",
+}
+
+def reference_order():
+    """Tạo hồ sơ tham chiếu từ trung vị (số) và giá trị phổ biến (phân loại) của dữ liệu."""
+    ref = {}
+    for col in FEATURE_ORDER:
+        if pd.api.types.is_numeric_dtype(df[col]):
+            ref[col] = float(df[col].median())
+            if col in ["Customer_care_calls", "Customer_rating", "Cost_of_the_Product",
+                       "Prior_purchases", "Discount_offered", "Weight_in_gms"]:
+                ref[col] = int(round(ref[col]))
+        else:
+            ref[col] = df[col].mode(dropna=True).iloc[0]
+    return ref
+
+REFERENCE_ORDER = reference_order()
+
+def explain_order_sensitivity(order):
+    """
+    Phân tích độ nhạy cục bộ: thay từng thuộc tính bằng giá trị tham chiếu
+    của tập dữ liệu rồi đo mức thay đổi xác suất. Đây là giải thích gần đúng,
+    không phải SHAP và không chứng minh quan hệ nhân quả.
+    """
+    original = pd.DataFrame([order], columns=FEATURE_ORDER)
+    base_probability = float(predictor.model.predict_proba(original)[0][predictor.LATE_INDEX])
+    rows = []
+    for feature in FEATURE_ORDER:
+        changed = dict(order)
+        changed[feature] = REFERENCE_ORDER[feature]
+        changed_df = pd.DataFrame([changed], columns=FEATURE_ORDER)
+        changed_probability = float(
+            predictor.model.predict_proba(changed_df)[0][predictor.LATE_INDEX]
+        )
+        delta = base_probability - changed_probability
+        rows.append({
+            "Yếu tố": FEATURE_LABELS[feature],
+            "Giá trị đơn hàng": order[feature],
+            "Giá trị tham chiếu": REFERENCE_ORDER[feature],
+            "Xác suất khi thay bằng tham chiếu": changed_probability,
+            "Mức thay đổi xác suất (điểm %)": delta * 100,
+            "Diễn giải": (
+                "Đang làm tăng xác suất so với tham chiếu"
+                if delta > 0.001 else
+                "Đang làm giảm xác suất so với tham chiếu"
+                if delta < -0.001 else "Ảnh hưởng nhỏ trong phép thử này"
+            )
+        })
+    return pd.DataFrame(rows).sort_values(
+        "Mức thay đổi xác suất (điểm %)", ascending=False
+    ), base_probability
+
+def batch_group_analysis(result, column):
+    """Tóm tắt số đơn và tỷ lệ dự đoán nguy cơ trễ theo một nhóm."""
+    grouped = (
+        result.groupby(column, dropna=False)
+        .agg(
+            So_don=("Prediction", "size"),
+            Don_nguy_co=("Prediction", "sum"),
+            Xac_suat_trung_binh=("Late_probability", "mean"),
+        )
+        .reset_index()
+    )
+    grouped["Ty_le_nguy_co_%"] = grouped["Don_nguy_co"] / grouped["So_don"] * 100
+    return grouped.sort_values(
+        ["Ty_le_nguy_co_%", "So_don"], ascending=[False, False]
+    )
+
+
 # ==================================================
 # 6. NỘI DUNG TỪNG TRANG
 # ==================================================
@@ -425,6 +508,36 @@ elif page == "🔮 Dự đoán đơn hàng":
             else:
                 st.success("✅ Đơn hàng được dự đoán giao đúng hạn (nhãn 0)")
 
+        # Phân tích yếu tố liên quan đến dự đoán của riêng đơn hàng này
+        st.subheader("🔎 Vì sao đơn hàng này có nguy cơ giao trễ?")
+        sensitivity, _ = explain_order_sensitivity(order)
+        st.caption(
+            "Hệ thống lần lượt thay một thuộc tính của đơn bằng giá trị tham chiếu "
+            "của tập dữ liệu (trung vị/giá trị phổ biến), sau đó đo mức thay đổi xác suất. "
+            "Đây là phân tích độ nhạy của mô hình, không phải kết luận nguyên nhân thực tế."
+        )
+        st.dataframe(
+            sensitivity[["Yếu tố", "Giá trị đơn hàng", "Giá trị tham chiếu",
+                         "Mức thay đổi xác suất (điểm %)", "Diễn giải"]]
+            .assign(
+                **{
+                    "Giá trị đơn hàng": lambda d: d["Giá trị đơn hàng"].astype(str),
+                    "Giá trị tham chiếu": lambda d: d["Giá trị tham chiếu"].astype(str),
+                }
+            )
+            .round({"Mức thay đổi xác suất (điểm %)": 2}),
+            hide_index=True, width="stretch"
+        )
+        positive_factors = sensitivity[sensitivity["Mức thay đổi xác suất (điểm %)"] > 0.1].head(3)
+        if not positive_factors.empty:
+            st.warning(
+                "Các yếu tố làm xác suất dự đoán tăng rõ nhất trong phép thử: "
+                + ", ".join(positive_factors["Yếu tố"].tolist())
+                + ". Nên kiểm tra các thông tin này trước."
+            )
+        else:
+            st.info("Không có thuộc tính riêng lẻ nào làm xác suất tăng rõ rệt so với hồ sơ tham chiếu.")
+
         def save_last_prediction():
             item = st.session_state["last_prediction"]
             save_to_history(item["order"], item["probability"], item["prediction"])
@@ -499,6 +612,93 @@ elif page == "📁 Dự đoán hàng loạt":
         show_df = res.copy()
         show_df["Late_probability"] = show_df["Late_probability"].round(4)
         st.dataframe(show_df, hide_index=True, width="stretch")
+
+        # Phân tích các đơn nguy cơ trễ theo nhóm để tìm điểm tập trung
+        st.subheader("📊 Phân tích giao trễ hàng loạt")
+        st.write(
+            "Bảng dưới đây cho biết nhóm nào đang tập trung nhiều đơn có nguy cơ trễ. "
+            "Tỷ lệ là tỷ lệ dự đoán của mô hình trong file vừa tải lên, không phải tỷ lệ giao trễ thực tế."
+        )
+        risk_only = res[res["Prediction"] == 1].copy()
+        if risk_only.empty:
+            st.success("Không có đơn nào vượt ngưỡng cảnh báo trong file này.")
+        else:
+            g1, g2 = st.columns(2)
+            with g1:
+                st.markdown("**Theo kho xuất hàng**")
+                warehouse_stats = batch_group_analysis(res, "Warehouse_block")
+                st.dataframe(warehouse_stats.rename(columns={
+                    "Warehouse_block": "Kho", "So_don": "Tổng đơn",
+                    "Don_nguy_co": "Đơn nguy cơ", "Xac_suat_trung_binh": "Xác suất TB",
+                    "Ty_le_nguy_co_%": "Tỷ lệ nguy cơ (%)"
+                }).round(2), hide_index=True, width="stretch")
+            with g2:
+                st.markdown("**Theo phương thức vận chuyển**")
+                shipment_stats = batch_group_analysis(res, "Mode_of_Shipment")
+                st.dataframe(shipment_stats.rename(columns={
+                    "Mode_of_Shipment": "Vận chuyển", "So_don": "Tổng đơn",
+                    "Don_nguy_co": "Đơn nguy cơ", "Xac_suat_trung_binh": "Xác suất TB",
+                    "Ty_le_nguy_co_%": "Tỷ lệ nguy cơ (%)"
+                }).round(2), hide_index=True, width="stretch")
+
+            g3, g4 = st.columns(2)
+            with g3:
+                st.markdown("**Theo mức độ quan trọng**")
+                importance_stats = batch_group_analysis(res, "Product_importance")
+                st.dataframe(importance_stats.rename(columns={
+                    "Product_importance": "Mức độ", "So_don": "Tổng đơn",
+                    "Don_nguy_co": "Đơn nguy cơ", "Xac_suat_trung_binh": "Xác suất TB",
+                    "Ty_le_nguy_co_%": "Tỷ lệ nguy cơ (%)"
+                }).round(2), hide_index=True, width="stretch")
+            with g4:
+                st.markdown("**Theo nhóm mức giảm giá**")
+                discount_group = res.copy()
+                discount_group["Nhóm giảm giá"] = pd.cut(
+                    discount_group["Discount_offered"],
+                    bins=[0, 10, 20, 40, 65],
+                    labels=["1–10%", "11–20%", "21–40%", "41–65%"],
+                    include_lowest=True
+                )
+                discount_stats = batch_group_analysis(discount_group, "Nhóm giảm giá")
+                st.dataframe(discount_stats.rename(columns={
+                    "Nhóm giảm giá": "Mức giảm", "So_don": "Tổng đơn",
+                    "Don_nguy_co": "Đơn nguy cơ", "Xac_suat_trung_binh": "Xác suất TB",
+                    "Ty_le_nguy_co_%": "Tỷ lệ nguy cơ (%)"
+                }).round(2), hide_index=True, width="stretch")
+
+            # Cảnh báo vận hành dựa trên nhóm có tỷ lệ cao và đủ số lượng tối thiểu
+            candidates = []
+            for col, label in [
+                ("Warehouse_block", "kho xuất hàng"),
+                ("Mode_of_Shipment", "phương thức vận chuyển"),
+                ("Product_importance", "mức độ quan trọng"),
+            ]:
+                stats = batch_group_analysis(res, col)
+                if len(stats) and int(stats.iloc[0]["So_don"]) >= 2:
+                    top = stats.iloc[0]
+                    candidates.append(
+                        f"{label} {top[col]} có {int(top['Don_nguy_co'])}/{int(top['So_don'])} "
+                        f"đơn nguy cơ ({top['Ty_le_nguy_co_%']:.1f}%)"
+                    )
+            if candidates:
+                st.warning(
+                    "Nhóm nên ưu tiên kiểm tra: " + "; ".join(candidates)
+                    + ". Đây là điểm tập trung cảnh báo của mô hình, chưa đủ để kết luận nguyên nhân vận hành."
+                )
+
+            st.markdown("**Các đơn cần ưu tiên kiểm tra**")
+            priority = res[res["Prediction"] == 1].sort_values(
+                "Late_probability", ascending=False
+            ).copy()
+            priority["Late_probability"] = (priority["Late_probability"] * 100).round(2)
+            st.dataframe(
+                priority.head(20).rename(columns={
+                    "Late_probability": "Xác suất trễ (%)",
+                    "Prediction": "Nhãn dự đoán",
+                    "Status": "Trạng thái"
+                }),
+                hide_index=True, width="stretch"
+            )
 
         csv_bytes = res.to_csv(index=False).encode("utf-8-sig")
         st.download_button(

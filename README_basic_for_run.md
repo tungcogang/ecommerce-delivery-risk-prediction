@@ -80,7 +80,7 @@ Nếu project có file `requirements.txt`, chạy:
 
 ```bash
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 Nếu chưa có `requirements.txt`, hãy cài các thư viện được khai báo trong tài liệu hoặc cấu hình thực tế của project. Không nên tự cài các phiên bản ngẫu nhiên vì có thể gây xung đột.
@@ -152,3 +152,7 @@ Thay `<ENTRY_POINT>.py` bằng tên file chạy thực tế.
 - Nếu gặp lỗi, hãy gửi ảnh Terminal hoặc sao chép toàn bộ thông báo lỗi để nhóm hỗ trợ.
 
 **Hoàn thành:** Khi ứng dụng khởi động thành công và giao diện mở được trên trình duyệt, việc cài đặt và chạy project đã hoàn tất.
+
+## Lưu ý tương thích mô hình đã lưu
+
+Dự án cung cấp các file mô hình `.joblib` đã được huấn luyện bằng scikit-learn 1.9.1. Hãy cài dependency từ `requirements.txt` để tránh lỗi không tương thích khi nạp mô hình. Không tự ý hạ phiên bản scikit-learn.

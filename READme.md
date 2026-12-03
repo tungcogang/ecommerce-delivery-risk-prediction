@@ -230,3 +230,48 @@ Dữ liệu dạng tĩnh: Mô hình hiện được huấn luyện trên tệp d
  Xây dựng giải pháp giải thích mô hình cục bộ bằng SHAP (SHapley Additive exPlanations) để giải thích rõ lý do từng đơn hàng cụ thể bị đánh giá là rủi ro.
  Đóng gói toàn bộ ứng dụng bằng Docker Container để đơn giản hóa việc triển khai lên môi trường máy chủ đám mây (Cloud Server / AWS / GCP).
  Xây dựng RESTful API (sử dụng FastAPI) để cho phép các hệ thống bán hàng khác tích hợp chức năng dự báo rủi ro tự động.
+
+---
+
+## 14. Bổ sung: Giải thích nguy cơ đơn lẻ và phân tích cảnh báo hàng loạt
+
+Phiên bản bổ sung mở rộng hai luồng nghiệp vụ mà không huấn luyện lại hoặc thay thế mô hình Random Forest hiện tại.
+
+### 14.1. Giải thích cho một đơn hàng
+
+Sau khi dự đoán, ứng dụng hiển thị bảng phân tích độ nhạy theo từng đặc trưng. Với mỗi thuộc tính, hệ thống lần lượt thay giá trị của đơn hàng bằng giá trị tham chiếu lấy từ dữ liệu huấn luyện (`Train.csv`):
+- Biến số: dùng trung vị của cột.
+- Biến phân loại: dùng giá trị xuất hiện phổ biến nhất.
+- Chạy lại mô hình và so sánh xác suất giao trễ trước/sau khi thay thế.
+
+Nếu xác suất ban đầu cao hơn xác suất sau thay thế, thuộc tính đó đang làm tăng xác suất dự đoán trong phép thử này. Ngược lại, thuộc tính làm giảm xác suất dự đoán so với hồ sơ tham chiếu.
+
+**Lưu ý phương pháp:** Đây là phân tích độ nhạy cục bộ kiểu one-feature-at-a-time, không phải SHAP. Kết quả phụ thuộc vào hồ sơ tham chiếu và có thể chịu ảnh hưởng của tương tác giữa các thuộc tính. Không được diễn giải thành quan hệ nhân quả hoặc khẳng định đó là nguyên nhân thực tế gây trễ.
+
+### 14.2. Phân tích nhiều đơn hàng
+
+Sau khi dự đoán CSV, ứng dụng thống kê theo:
+- Kho xuất hàng (`Warehouse_block`).
+- Phương thức vận chuyển (`Mode_of_Shipment`).
+- Mức độ quan trọng (`Product_importance`).
+- Nhóm mức giảm giá (`Discount_offered`).
+
+Mỗi nhóm hiển thị tổng số đơn, số đơn vượt ngưỡng cảnh báo, tỷ lệ cảnh báo và xác suất trung bình. Ứng dụng đồng thời liệt kê tối đa 20 đơn có xác suất rủi ro cao nhất để nhân viên ưu tiên kiểm tra.
+
+**Phân biệt quan trọng:** Tỷ lệ trong báo cáo batch là tỷ lệ mô hình dự đoán có nguy cơ trễ trên file vừa tải lên, không phải tỷ lệ giao trễ thực tế. Chỉ có thể tính tỷ lệ trễ thực tế khi file có nhãn kết quả giao hàng đã xác nhận.
+
+### 14.3. Giới hạn dữ liệu và cách kết luận
+
+Bộ dữ liệu hiện có 10 đặc trưng, không chứa thời tiết, mật độ giao thông, tọa độ, thời điểm lấy hàng, thời điểm xuất kho, năng lực kho theo ca hoặc lịch sử quét kiện hàng. Vì vậy:
+- Không thể kết luận một đơn trễ vì kẹt xe, mưa, thiếu tài xế hoặc quá tải kho.
+- Có thể phát hiện nhóm đơn có xác suất rủi ro cao tập trung tại một kho hoặc phương thức vận chuyển để đề xuất kiểm tra vận hành.
+- Muốn xác định nguyên nhân thực tế, cần kết nối thêm dữ liệu OMS/WMS/TMS, thời gian xử lý từng công đoạn, vị trí và điều kiện giao nhận.
+
+### 14.4. Chạy phiên bản bổ sung
+
+Tại thư mục gốc dự án:
+
+```bash
+python -m pip install -r requirements.txt
+streamlit run app.py
+```
